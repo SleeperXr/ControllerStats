@@ -217,6 +217,8 @@ pub struct SharedAppState {
     pub rumble_reset_at: Option<(String, Instant)>,
     /// Nur lesen: Config und CSV werden nicht geschrieben (native Vorschau neben der App).
     pub read_only: bool,
+    /// Demo-Modus: eigener Datenordner, keine Änderungen an Registry oder Installation.
+    pub sandbox: bool,
 }
 
 impl SharedAppState {
@@ -248,81 +250,9 @@ impl SharedAppState {
                 ctrl.kind,
                 ctrl.mac_address.as_deref(),
             );
-            if ctrl.id == "SIM-DUALSENSE-2500MAH" {
-                if profile.installed_capacity_mah == 1560 {
-                    profile.installed_capacity_mah = 2500;
-                }
-                if profile.mac_address.is_none() {
-                    profile.mac_address = Some("C8:7F:54:31:8A:99".to_string());
-                }
-                if profile.hardware_model.is_none() {
-                    profile.hardware_model = Some("Sony DualSense (CFI-ZCT1W)".to_string());
-                }
-                if profile.sessions.is_empty() {
-                    profile.total_playtime_secs = 68 * 3600 + 15 * 60;
-                    profile.total_charge_cycles = 12;
-                    profile.cumulative_discharge_pct = 1200;
-                    profile.battery_health_pct = 98;
-                    let sim_now = Local::now();
-                    let make_curve = |pts: &[(f64, u8)]| -> Vec<BatterySample> {
-                        pts.iter()
-                            .map(|&(mins, pct)| BatterySample {
-                                timestamp: sim_now,
-                                elapsed_minutes: mins,
-                                battery_percent: pct,
-                                is_charging: false,
-                            })
-                            .collect()
-                    };
-                    profile.sessions = vec![
-                        ControllerSessionRecord {
-                            session_id: "SIM-DS-SESS-1".to_string(),
-                            started_at: "Gestern 19:30".to_string(),
-                            ended_at: "22:45".to_string(),
-                            duration_minutes: 195.0,
-                            start_battery_pct: 95,
-                            end_battery_pct: 68,
-                            discharge_rate_pct_per_hour: 8.3,
-                            connection_type: "BT Classic (HID)".to_string(),
-                            was_charging: false,
-                            avg_polling_hz: 250.0,
-                            peak_left_drift_pct: 1.2,
-                            peak_right_drift_pct: 1.5,
-                            samples: make_curve(&[(0.0, 95), (65.0, 86), (130.0, 77), (195.0, 68)]),
-                        },
-                        ControllerSessionRecord {
-                            session_id: "SIM-DS-SESS-2".to_string(),
-                            started_at: "Vor 3 Tagen 14:10".to_string(),
-                            ended_at: "18:20".to_string(),
-                            duration_minutes: 250.0,
-                            start_battery_pct: 100,
-                            end_battery_pct: 62,
-                            discharge_rate_pct_per_hour: 9.1,
-                            connection_type: "BT Classic (HID)".to_string(),
-                            was_charging: false,
-                            avg_polling_hz: 250.0,
-                            peak_left_drift_pct: 1.0,
-                            peak_right_drift_pct: 1.4,
-                            samples: make_curve(&[(0.0, 100), (80.0, 88), (165.0, 75), (250.0, 62)]),
-                        },
-                        ControllerSessionRecord {
-                            session_id: "SIM-DS-SESS-3".to_string(),
-                            started_at: "Vor 5 Tagen 20:00".to_string(),
-                            ended_at: "23:30".to_string(),
-                            duration_minutes: 210.0,
-                            start_battery_pct: 85,
-                            end_battery_pct: 55,
-                            discharge_rate_pct_per_hour: 8.6,
-                            connection_type: "USB-C / Kabel".to_string(),
-                            was_charging: false,
-                            avg_polling_hz: 250.0,
-                            peak_left_drift_pct: 1.4,
-                            peak_right_drift_pct: 1.6,
-                            samples: make_curve(&[(0.0, 85), (70.0, 75), (140.0, 65), (210.0, 55)]),
-                        },
-                    ];
-                    profile.historical_samples = profile.sessions[0].samples.clone();
-                }
+            // Demo-Modus: Beispiel-Profil mit Sitzungsverlauf (nur wenn noch keins existiert)
+            if ctrl.id == DEMO_DUALSENSE_ID && profile.sessions.is_empty() {
+                *profile = demo_dualsense_profile();
             }
             // Gespeicherten eigenen Namen immer auf den verbundenen Controller anwenden
             if !profile.custom_name.trim().is_empty() {
@@ -333,6 +263,10 @@ impl SharedAppState {
                 csv_logger.append_controller_state(ctrl);
                 ctrl.last_csv_log_at = Some(now_inst);
             }
+        }
+
+        if force_demo && !config.profiles.iter().any(|p| p.controller_id == DEMO_XBOX_ID) {
+            config.profiles.push(demo_xbox_profile());
         }
 
         let now = Instant::now();
@@ -349,10 +283,17 @@ impl SharedAppState {
             minimize_requested: false,
             rumble_reset_at: None,
             read_only: false,
+            sandbox: false,
         }
     }
 
+    /// Demo-Modus: keine Änderungen an Registry oder Installation.
+    pub fn enable_demo_sandbox(&mut self) {
+        self.sandbox = true;
+    }
+
     /// Schaltet den Nur-Lesen-Modus für Config und CSV-Log.
+
     pub fn set_read_only(&mut self, on: bool) {
         self.read_only = on;
         self.csv_logger.read_only = on;
@@ -928,6 +869,7 @@ impl SharedAppState {
             "minimize_to_tray" => {
                 self.minimize_requested = true;
             }
+            "install_app" | "uninstall_app" if self.sandbox => {}
             "install_app" => {
                 match crate::installer::install_app(true) {
                     Ok(path) => {
@@ -1050,7 +992,9 @@ impl SharedAppState {
                 if let Some(cfg_val) = body.get("config") {
                     if let Ok(new_cfg) = serde_json::from_value::<AppConfigDto>(cfg_val.clone()) {
                         if new_cfg.autostart_minimized != self.config.autostart_minimized {
-                            let _ = autostart::set_autostart_enabled(new_cfg.autostart_minimized);
+                            if !self.sandbox {
+                                let _ = autostart::set_autostart_enabled(new_cfg.autostart_minimized);
+                            }
                         }
                         self.config.poll_interval_secs = new_cfg.poll_interval_secs.max(2);
                         self.config.notify_on_connect = new_cfg.notify_on_connect;
@@ -1303,6 +1247,111 @@ impl SharedAppState {
     }
 }
 
+const DEMO_DUALSENSE_ID: &str = "SIM-DUALSENSE-2500MAH";
+const DEMO_XBOX_ID: &str = "XBOX-SIM-A1:B2:C3:D4:E5:F6";
+
+/// Sitzung mit Akku-Verlauf in 10-%-Stufen (so meldet der DualSense), `ago_min` = Ende vor x Minuten.
+fn demo_session(
+    id: &str,
+    ago_min: i64,
+    duration_min: i64,
+    start_pct: u8,
+    end_pct: u8,
+    charging: bool,
+    connection: &str,
+    hz: f32,
+    drift: (f32, f32),
+) -> ControllerSessionRecord {
+    let end = Local::now() - chrono::Duration::minutes(ago_min);
+    let start = end - chrono::Duration::minutes(duration_min);
+    let steps = (start_pct as i32 - end_pct as i32).unsigned_abs() / 10;
+    let mut samples = Vec::new();
+    for i in 0..=steps.max(1) {
+        let frac = i as f64 / steps.max(1) as f64;
+        let pct = if charging {
+            (start_pct as f64 + (end_pct as f64 - start_pct as f64) * frac).round() as u8
+        } else {
+            (start_pct as f64 - (start_pct as f64 - end_pct as f64) * frac).round() as u8
+        };
+        let m = duration_min as f64 * frac;
+        samples.push(BatterySample {
+            timestamp: start + chrono::Duration::seconds((m * 60.0) as i64),
+            elapsed_minutes: m,
+            battery_percent: pct,
+            is_charging: charging,
+        });
+    }
+    let hrs = duration_min as f64 / 60.0;
+    ControllerSessionRecord {
+        session_id: format!("{id}-{}", start.timestamp_millis()),
+        started_at: start.format("%d.%m.%Y %H:%M").to_string(),
+        ended_at: end.format("%H:%M").to_string(),
+        duration_minutes: duration_min as f64,
+        start_battery_pct: start_pct,
+        end_battery_pct: end_pct,
+        discharge_rate_pct_per_hour: if charging || hrs <= 0.0 {
+            0.0
+        } else {
+            (((start_pct as f64 - end_pct as f64) / hrs) * 10.0).round() / 10.0
+        },
+        connection_type: connection.to_string(),
+        was_charging: charging,
+        avg_polling_hz: hz,
+        peak_left_drift_pct: drift.0,
+        peak_right_drift_pct: drift.1,
+        samples,
+    }
+}
+
+fn demo_dualsense_profile() -> LearnedBatteryProfile {
+    let id = DEMO_DUALSENSE_ID;
+    let bt = "BT Classic (HID)";
+    let mut p = LearnedBatteryProfile::new(id.to_string(), ControllerKind::DualSense);
+    p.custom_name = "DualSense Midnight Black (2500 mAh Mod)".into();
+    p.mac_address = Some("C8:7F:54:31:8A:99".into());
+    p.installed_capacity_mah = 2500;
+    p.learned_secs_per_percent = 274.0;
+    p.learned_tail_reserve_secs = 7_800;
+    p.training_phase = BatteryTrainingPhase::Calibrated;
+    p.training_cycles_completed = 3;
+    p.observed_discharge_drop_pct = 270;
+    p.total_charge_cycles = 14;
+    p.cumulative_discharge_pct = 1_400;
+    // Neueste zuerst: heute 100 → 90, davor geladen, gestern zwei Spielsitzungen bis 15 %
+    p.sessions = vec![
+        demo_session(id, 180, 50, 100, 90, false, bt, 655.0, (1.2, 1.5)),
+        demo_session(id, 300, 135, 15, 100, true, "USB-C", 250.0, (1.1, 1.4)),
+        demo_session(id, 1_200, 230, 60, 15, false, bt, 648.0, (1.3, 1.6)),
+        demo_session(id, 1_560, 215, 100, 60, false, bt, 661.0, (1.2, 1.5)),
+        demo_session(id, 2_900, 150, 20, 100, true, "USB-C", 250.0, (1.0, 1.3)),
+        demo_session(id, 3_300, 410, 100, 20, false, bt, 652.0, (1.4, 1.7)),
+    ];
+    p.total_playtime_secs = p
+        .sessions
+        .iter()
+        .filter(|s| !s.was_charging)
+        .map(|s| (s.duration_minutes * 60.0) as u64)
+        .sum();
+    p.first_seen = Some((Local::now() - chrono::Duration::days(41)).format("%d.%m.%Y %H:%M").to_string());
+    p.recalculate_battery_health();
+    p
+}
+
+fn demo_xbox_profile() -> LearnedBatteryProfile {
+    let id = DEMO_XBOX_ID;
+    let ble = "Bluetooth LE (GATT %)";
+    let mut p = LearnedBatteryProfile::new(id.to_string(), ControllerKind::XboxWireless);
+    p.custom_name = "Xbox Wireless Controller".into();
+    p.mac_address = Some("A1:B2:C3:D4:E5:F6".into());
+    p.sessions = vec![
+        demo_session(id, 4_400, 95, 64, 55, false, ble, 125.0, (2.1, 0.9)),
+        demo_session(id, 7_300, 160, 82, 64, false, ble, 125.0, (2.4, 1.0)),
+    ];
+    p.total_playtime_secs = 255 * 60;
+    p.first_seen = Some((Local::now() - chrono::Duration::days(12)).format("%d.%m.%Y %H:%M").to_string());
+    p
+}
+
 fn load_config() -> AppConfig {
     crate::paths::ensure_data_dir();
     // Alte Config (früher relativ zum Arbeitsverzeichnis) einmalig übernehmen
@@ -1488,6 +1537,7 @@ mod tests {
             minimize_requested: false,
             rumble_reset_at: None,
             read_only: false,
+            sandbox: false,
         }
     }
 

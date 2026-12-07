@@ -127,7 +127,7 @@ fn paint_curve(bounds: Bounds<Pixels>, curve: &Curve, window: &mut Window) {
 }
 
 /// Spalten der Sitzungsliste (Breiten in px, letzte Spalte füllt den Rest).
-const COLS: [f32; 6] = [225., 100., 175., 115., 135., 65.];
+const COLS: [f32; 6] = [210., 95., 170., 105., 125., 60.];
 
 fn cell(width: f32, content: impl IntoElement) -> impl IntoElement {
     div().w(px(width)).flex_shrink_0().child(content)
@@ -187,7 +187,7 @@ fn header_row() -> impl IntoElement {
         row = row.child(cell(*w, l));
     }
     row.child(div().flex_1().child("Ruhe-Drift"))
-        .child(div().w(px(110.)).flex_shrink_0())
+        .child(div().w(px(84.)).flex_shrink_0())
 }
 
 fn session_row(
@@ -220,7 +220,7 @@ fn session_row(
         .child(cell(COLS[4], c4))
         .child(cell(COLS[5], c5))
         .child(div().flex_1().child(c6))
-        .child(div().w(px(110.)).flex_shrink_0().flex().justify_end().children(trailing))
+        .child(div().w(px(84.)).flex_shrink_0().flex().justify_end().children(trailing))
 }
 
 fn text(s: impl Into<SharedString>, color: u32) -> AnyElement {

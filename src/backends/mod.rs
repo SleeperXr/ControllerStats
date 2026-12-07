@@ -81,13 +81,14 @@ impl HardwarePoller {
                 .last_ble_poll
                 .map(|t| now_inst.duration_since(t).as_secs() >= ble_interval_secs)
                 .unwrap_or(true);
-        if should_poll_ble {
+        // Demo-Modus: nur simulierte Controller, echte Hardware bleibt unberührt
+        if should_poll_ble && !enable_demo {
             self.cached_ble = windows_ble::poll_ble_controller_batteries();
             self.last_ble_poll = Some(now_inst);
         }
 
         // 2. Sony DualSense / Edge / DS4 / Switch Pro nicht-blockierend über persistenten HID-Manager abfragen
-        if let Some(api) = &mut self.hid_api {
+        if let Some(api) = self.hid_api.as_mut().filter(|_| !enable_demo) {
             for hid in self.hid_manager.poll(api, force_rescan) {
                 active_ids.push(hid.id.clone());
                 let (hz, ms) = (hid.polling_hz, hid.latency_ms);
@@ -199,9 +200,12 @@ impl HardwarePoller {
             .cloned()
             .collect();
 
-        for (idx, mut xb) in self
-            .xinput_manager
-            .poll(force_rescan)
+        let xinput = if enable_demo {
+            Vec::new()
+        } else {
+            self.xinput_manager.poll(force_rescan)
+        };
+        for (idx, mut xb) in xinput
             .into_iter()
             .enumerate()
         {
@@ -568,13 +572,13 @@ impl HardwarePoller {
             }
             let mut diag = GamepadDiagnostics::default();
             diag.update_sticks(lx, ly, rx, ry);
-            diag.polling_hz = 250.0;
-            diag.latency_ms = 4.0;
+            diag.polling_hz = 655.0;
+            diag.latency_ms = 1.5;
             diag.imu = ds_imu;
 
             existing.push(ControllerState {
                 id: ds_id.clone(),
-                name: "Sony DualSense (2500 mAh Mod)".to_string(),
+                name: "DualSense Midnight Black (2500 mAh Mod)".to_string(),
                 kind: ControllerKind::DualSense,
                 connection: ConnectionKind::BluetoothClassic,
                 battery_percent: 70,
@@ -599,7 +603,7 @@ impl HardwarePoller {
                 session_start_battery: 90,
                 peak_left_drift: 1.4,
                 peak_right_drift: 1.6,
-                hz_sum: 250.0 * 200.0,
+                hz_sum: 655.0 * 200.0,
                 hz_count: 200,
                 mac_address: Some("C8:7F:54:31:8A:99".to_string()),
                 last_csv_log_at: None,

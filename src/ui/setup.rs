@@ -9,7 +9,23 @@ use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, FontWeight, Shar
 use serde_json::json;
 
 use crate::theme::*;
-use crate::{writable, NativeApp};
+use crate::{demo, writable, NativeApp};
+
+/// Pfad für die Anzeige. Im Demo-Modus wird der Benutzerordner durch die
+/// Umgebungsvariable ersetzt, damit Screenshots keinen Benutzernamen zeigen.
+fn shown_path(path: &str) -> String {
+    if !demo() {
+        return path.to_string();
+    }
+    for var in ["TEMP", "LOCALAPPDATA", "USERPROFILE"] {
+        if let Ok(prefix) = std::env::var(var) {
+            if !prefix.is_empty() && path.to_lowercase().starts_with(&prefix.to_lowercase()) {
+                return format!("%{var}%{}", &path[prefix.len()..]);
+            }
+        }
+    }
+    path.to_string()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum StatusFilter {
@@ -135,21 +151,21 @@ pub fn setup_tab(app: &NativeApp, api: &ApiStateResponse, cx: &mut Context<Nativ
         badge("Portabler Modus", MUTED, 0x33415599)
     };
     let install_sub: SharedString = if api.is_installed {
-        format!("Installationsort: {}", api.installed_path).into()
+        format!("Installationsort: {}", shown_path(&api.installed_path)).into()
     } else {
         "Installiert ControllerStats fest in dein Benutzerprofil (Startmenü-Suche & zuverlässiger Autostart).".into()
     };
     let mut install_buttons = div().flex().gap_2();
     if api.is_installed {
         install_buttons = install_buttons
-            .child(small_button("install", "Update / Neu verknüpfen", writable()).on_click(cx.listener(
+            .child(small_button("install", "Update / Neu verknüpfen", writable() && !demo()).on_click(cx.listener(
                 |this, _, _, _| {
                     if writable() {
                         this.action(json!({ "action": "install_app" }));
                     }
                 },
             )))
-            .child(small_button("uninstall", "Deinstallieren", writable()).on_click(cx.listener(
+            .child(small_button("uninstall", "Deinstallieren", writable() && !demo()).on_click(cx.listener(
                 |this, _, _, _| {
                     if writable() {
                         this.action(json!({ "action": "uninstall_app" }));
@@ -158,7 +174,7 @@ pub fn setup_tab(app: &NativeApp, api: &ApiStateResponse, cx: &mut Context<Nativ
             )));
     } else {
         install_buttons = install_buttons.child(
-            small_button("install", "In Windows installieren & Autostart aktivieren", writable()).on_click(
+            small_button("install", "In Windows installieren & Autostart aktivieren", writable() && !demo()).on_click(
                 cx.listener(|this, _, _, _| {
                     if writable() {
                         this.action(json!({ "action": "install_app" }));
@@ -508,7 +524,7 @@ pub fn setup_tab(app: &NativeApp, api: &ApiStateResponse, cx: &mut Context<Nativ
                                 .flex_col()
                                 .min_w_0()
                                 .child(div().font_weight(FontWeight::BOLD).child("CSV-Protokoll & Ereignis-Log"))
-                                .child(div().text_xs().text_color(rgb(MUTED)).child(api.csv_log_full_path.clone())),
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(shown_path(&api.csv_log_full_path))),
                         )
                         .child(
                             div()

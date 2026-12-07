@@ -9,6 +9,14 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static DATA_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Eigener Datenordner (Demo-Modus). Muss vor dem ersten Zugriff gesetzt werden.
+pub fn set_data_dir_override(dir: PathBuf) {
+    let _ = DATA_DIR_OVERRIDE.set(dir);
+}
 
 pub const CONFIG_FILE_NAME: &str = "controller_stats_config.json";
 
@@ -19,6 +27,9 @@ pub const CONFIG_FILE_NAME: &str = "controller_stats_config.json";
 pub fn data_dir() -> PathBuf {
     if cfg!(test) {
         return env::temp_dir().join(format!("controllerstats-test-data-{}", std::process::id()));
+    }
+    if let Some(dir) = DATA_DIR_OVERRIDE.get() {
+        return dir.clone();
     }
     if let Ok(local) = env::var("LOCALAPPDATA") {
         if !local.trim().is_empty() {
@@ -61,6 +72,10 @@ pub fn resolve_data_file(path: &str) -> PathBuf {
 /// EXE-Ordner, Installationsordner), falls im Datenordner noch keine existiert.
 /// Es wird kopiert, nicht verschoben – das Original bleibt als Sicherung liegen.
 pub fn migrate_legacy_file(file_name: &str) {
+    // Eigener Datenordner (Demo): nichts von anderswo übernehmen
+    if DATA_DIR_OVERRIDE.get().is_some() {
+        return;
+    }
     let target = data_dir().join(file_name);
     if target.exists() {
         return;

@@ -2,6 +2,20 @@
 
 Windows-Monitor für **DualSense, DualShock 4 und Xbox-Controller**: Akku-Restlaufzeit (auch für Akku-Mods), Stick-Drift-Analyse und ein Hardware-Testlabor. Geschrieben in Rust mit einer nativen [GPUI](https://www.gpui.rs/)-Oberfläche – eine einzelne EXE, kein Browser, keine Laufzeitumgebung.
 
+![Akku & Restlaufzeit](docs/screenshots/battery.png)
+
+---
+
+## Screenshots
+
+| Historie | Stick-Drift |
+|---|---|
+| ![Historie](docs/screenshots/history.png) | ![Stick-Drift](docs/screenshots/sticks.png) |
+| **Testlabor** | **Setup** |
+| ![Testlabor](docs/screenshots/lab.png) | ![Setup](docs/screenshots/setup.png) |
+
+*Aufgenommen mit `--demo`. Die Daten sind simuliert.*
+
 ---
 
 ## Funktionen
@@ -39,7 +53,9 @@ Windows-Monitor für **DualSense, DualShock 4 und Xbox-Controller**: Akku-Restla
 
 ## Bauen & Installieren
 
-Voraussetzungen: Windows 10/11, [Rust](https://rustup.rs/) (MSVC-Toolchain).
+Fertige EXE: siehe [Releases](https://github.com/SleeperXr/ControllerStats/releases). Einfach starten oder mit `--install` fest einrichten.
+
+Selbst bauen: Windows 10/11, [Rust](https://rustup.rs/) (MSVC-Toolchain).
 
 ```powershell
 cargo build --release
@@ -63,7 +79,7 @@ pwsh -ExecutionPolicy Bypass -File .\Install-ControllerStats.ps1 -StartAfterInst
 |---|---|
 | `--minimized` | Startet nur im Tray (so startet der Autostart) |
 | `--preview` | Nur lesen: speichert nichts, kein Tray |
-| `--demo` | Simulierte Controller zum Ausprobieren |
+| `--demo` | Simulierte Controller mit Beispielverlauf, eigener Datenordner im Temp-Verzeichnis, ändert nichts am System |
 | `--install` / `--uninstall` | Installation einrichten bzw. entfernen |
 
 ControllerStats läuft nur einmal: ein zweiter Start holt das vorhandene Fenster nach vorne.

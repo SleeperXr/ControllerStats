@@ -52,6 +52,12 @@ enum Tab {
 }
 
 static WRITABLE: AtomicBool = AtomicBool::new(false);
+static DEMO: AtomicBool = AtomicBool::new(false);
+
+/// Demo-Modus (`--demo`): simulierte Controller, eigener Datenordner, keine Systemänderungen.
+pub(crate) fn demo() -> bool {
+    DEMO.load(Ordering::Relaxed)
+}
 /// Grund für den Vorschau-Modus (nur gesetzt, wenn nicht geschrieben wird).
 static PREVIEW_REASON: OnceLock<&'static str> = OnceLock::new();
 
@@ -440,6 +446,7 @@ impl NativeApp {
                             .child(format!("v{version}")),
                     )
                     .child(badge(format!("{count} aktiv"), GOOD, 0x064e3b99))
+                    .when(demo(), |d| d.child(badge("Demo", ACCENT, 0x0c4a6e99)))
                     .when_some(PREVIEW_REASON.get(), |d, reason| {
                         d.child(badge(format!("Nur lesen · {reason}"), 0xfcd34d, 0x78350f66))
                     }),
@@ -491,7 +498,7 @@ impl NativeApp {
                     ),
             )
             .child(
-                div().w(px(160.)).flex().justify_end().when(writable(), |d| {
+                div().w(px(160.)).flex().justify_end().when(writable() && !demo(), |d| {
                     d.child(button("to-tray", "In den Tray").on_click(|_, _, _| {
                         win::hide_main_window();
                     }))
@@ -754,7 +761,14 @@ fn main() {
 
     // Schreibmodus nur, wenn nichts anderes in dieselben Dateien schreibt
     let mut _instance = None;
-    if has("--preview") {
+    if force_demo {
+        // Eigener Datenordner: echte Profile und das echte CSV bleiben unberührt
+        controller_stats_core::paths::set_data_dir_override(
+            std::env::temp_dir().join("ControllerStats-Demo"),
+        );
+        DEMO.store(true, Ordering::Relaxed);
+        WRITABLE.store(true, Ordering::Relaxed);
+    } else if has("--preview") {
         let _ = PREVIEW_REASON.set("Vorschau-Modus");
     } else {
         match win::acquire_single_instance() {
@@ -772,6 +786,9 @@ fn main() {
 
     let mut app_state = SharedAppState::new(force_demo);
     app_state.set_read_only(!writable());
+    if demo() {
+        app_state.enable_demo_sandbox();
+    }
     let state: State = Arc::new(Mutex::new(app_state));
     spawn_hardware_thread(Arc::clone(&state));
 
@@ -809,7 +826,7 @@ fn main() {
             cx.activate(true);
         }
 
-        if writable() {
+        if writable() && !demo() {
             spawn_tray(Arc::clone(&state), cx);
         }
     });
