@@ -1,0 +1,13 @@
+# Rust
+/target/
+/target-next/
+
+# Python
+__pycache__/
+*.pyc
+
+# Laufzeitdaten & lokale Einstellungen
+controller_battery_log.csv
+*.log
+/.claude/
+.env
