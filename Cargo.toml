@@ -1,6 +1,6 @@
 [package]
 name = "controller-stats"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2021"
 license = "MIT"
 authors = ["Oliver"]
@@ -39,6 +39,9 @@ features = [
     "Storage_Streams",
     "Foundation",
     "Foundation_Collections",
+    "Gaming_Input",
+    "Devices_Power",
+    "System_Power",
 ]
 
 [build-dependencies]

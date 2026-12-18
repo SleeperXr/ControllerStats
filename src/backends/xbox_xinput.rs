@@ -1,5 +1,7 @@
 use crate::models::{ChargingState, ConnectionKind};
 use std::time::{Duration, Instant};
+use windows::Gaming::Input::RawGameController;
+use windows::System::Power::BatteryStatus;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::UI::Input::XboxController::{
     XInputGetBatteryInformation, XInputGetState, XInputSetState, BATTERY_DEVTYPE_GAMEPAD,
@@ -78,12 +80,76 @@ fn interpret_battery(
     Some((ConnectionKind::XboxWirelessAdapter, pct, ChargingState::Discharging))
 }
 
+/// Microsoft als Hersteller (Xbox-Controller) in Windows.Gaming.Input.
+const MICROSOFT_VID: u16 = 0x045E;
+
+/// Wertet einen Akkubericht aus Windows.Gaming.Input aus.
+///
+/// XInput kennt bei drahtlosen Controllern keinen Ladezustand. Windows.Gaming.Input
+/// meldet dagegen „Lädt“, „Entlädt“ oder „Idle“ (Kabel dran, lädt nicht mehr = voll).
+/// Rückgabe: (Prozent, falls Kapazitäten bekannt; Ladezustand). `None` = kein Akku.
+fn interpret_wgi(
+    status: BatteryStatus,
+    remaining: Option<i32>,
+    full: Option<i32>,
+) -> Option<(Option<u8>, ChargingState)> {
+    let pct = match (remaining, full) {
+        (Some(r), Some(f)) if f > 0 => Some(((r.max(0) as i64 * 100 / f as i64).min(100)) as u8),
+        _ => None,
+    };
+    let state = if status == BatteryStatus::Charging {
+        ChargingState::Charging
+    } else if status == BatteryStatus::Discharging {
+        ChargingState::Discharging
+    } else if status == BatteryStatus::Idle {
+        if pct.map_or(true, |p| p >= 100) {
+            ChargingState::Full
+        } else {
+            ChargingState::Charging
+        }
+    } else {
+        return None;
+    };
+    Some((pct, state))
+}
+
+/// Liest die Akkuberichte aller Microsoft-Controller über Windows.Gaming.Input.
+fn wgi_xbox_batteries() -> Vec<(Option<u8>, ChargingState)> {
+    let mut out = Vec::new();
+    let Ok(list) = RawGameController::RawGameControllers() else {
+        return out;
+    };
+    let count = list.Size().unwrap_or(0);
+    for i in 0..count {
+        let Ok(ctrl) = list.GetAt(i) else { continue };
+        if ctrl.HardwareVendorId().unwrap_or(0) != MICROSOFT_VID {
+            continue;
+        }
+        let Ok(report) = ctrl.TryGetBatteryReport() else { continue };
+        let Ok(status) = report.Status() else { continue };
+        let remaining = report
+            .RemainingCapacityInMilliwattHours()
+            .ok()
+            .and_then(|v| v.Value().ok());
+        let full = report
+            .FullChargeCapacityInMilliwattHours()
+            .ok()
+            .and_then(|v| v.Value().ok());
+        if let Some(r) = interpret_wgi(status, remaining, full) {
+            out.push(r);
+        }
+    }
+    out
+}
+
 /// Hochfrequenter XInput-Poller: Fragt verbundene Slots mit 250+ Hz (< 2 µs) ab
 /// und prüft leere Slots sowie Batterie-Register nur alle 1–2 Sekunden.
 #[derive(Default)]
 pub struct XInputManager {
     slots: [SlotCache; 4],
     last_empty_slot_scan: Option<Instant>,
+    wgi_cache: Vec<(Option<u8>, ChargingState)>,
+    last_wgi_check: Option<Instant>,
 }
 
 impl XInputManager {
@@ -245,6 +311,26 @@ impl XInputManager {
             });
         }
 
+        // Ladezustand aus Windows.Gaming.Input ergänzen. Eine sichere Zuordnung zum
+        // XInput-Slot gibt es nicht, daher nur bei genau einem Xbox-Controller.
+        if !controllers.is_empty() {
+            let due = force_rescan
+                || self
+                    .last_wgi_check
+                    .map_or(true, |t| now.duration_since(t) >= Duration::from_secs(2));
+            if due {
+                self.wgi_cache = wgi_xbox_batteries();
+                self.last_wgi_check = Some(now);
+            }
+            if let ([reading], [(pct, state)]) = (controllers.as_mut_slice(), self.wgi_cache.as_slice()) {
+                reading.charging_state = *state;
+                if let Some(p) = pct {
+                    reading.battery_percent = *p;
+                    self.slots[reading.slot as usize].battery_percent = *p;
+                }
+            }
+        }
+
         controllers
     }
 
@@ -293,6 +379,16 @@ mod tests {
         assert_eq!(interpret_battery(false, &info(BATTERY_TYPE_NIMH, BATTERY_LEVEL_EMPTY), 60), None);
         assert_eq!(interpret_battery(true, &info(BATTERY_TYPE_DISCONNECTED, BATTERY_LEVEL_EMPTY), 60), None);
         assert_eq!(interpret_battery(true, &info(BATTERY_TYPE_UNKNOWN, BATTERY_LEVEL_EMPTY), 60), None);
+    }
+
+    #[test]
+    fn wgi_status_wird_uebernommen() {
+        assert_eq!(interpret_wgi(BatteryStatus::Charging, Some(600), Some(1000)), Some((Some(60), ChargingState::Charging)));
+        assert_eq!(interpret_wgi(BatteryStatus::Discharging, Some(250), Some(1000)), Some((Some(25), ChargingState::Discharging)));
+        assert_eq!(interpret_wgi(BatteryStatus::Idle, Some(1000), Some(1000)), Some((Some(100), ChargingState::Full)));
+        assert_eq!(interpret_wgi(BatteryStatus::Idle, Some(900), Some(1000)), Some((Some(90), ChargingState::Charging)));
+        assert_eq!(interpret_wgi(BatteryStatus::Charging, None, None), Some((None, ChargingState::Charging)));
+        assert_eq!(interpret_wgi(BatteryStatus::NotPresent, Some(1), Some(1)), None);
     }
 
     #[test]
