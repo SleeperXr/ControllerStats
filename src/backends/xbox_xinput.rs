@@ -4,7 +4,8 @@ use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::UI::Input::XboxController::{
     XInputGetBatteryInformation, XInputGetState, XInputSetState, BATTERY_DEVTYPE_GAMEPAD,
     BATTERY_LEVEL_EMPTY, BATTERY_LEVEL_FULL, BATTERY_LEVEL_LOW, BATTERY_LEVEL_MEDIUM,
-    BATTERY_TYPE_WIRED, XINPUT_BATTERY_INFORMATION, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B,
+    BATTERY_TYPE_DISCONNECTED, BATTERY_TYPE_UNKNOWN, BATTERY_TYPE_WIRED,
+    XINPUT_BATTERY_INFORMATION, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B,
     XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT,
     XINPUT_GAMEPAD_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_LEFT_SHOULDER,
     XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB,
@@ -47,6 +48,34 @@ impl Default for SlotCache {
             last_battery_check: None,
         }
     }
+}
+
+/// Wertet die XInput-Akkuinfo aus. `None` heißt: keinen neuen Wert übernehmen.
+///
+/// XInput kennt nur vier grobe Stufen und liefert am Kabel gar keinen Akkustand,
+/// nur „kabelgebunden“. Dann bleibt der letzte drahtlos gelesene Wert stehen und der
+/// Status wird „Lädt“ – vorher wurde daraus fälschlich sofort 100 %.
+/// Fehlgeschlagene Abfragen und „getrennt“/„unbekannt“ (typisch direkt nach dem
+/// Einstecken) werden ignoriert, statt als leerer Akku (5 %) zu zählen.
+fn interpret_battery(
+    ok: bool,
+    info: &XINPUT_BATTERY_INFORMATION,
+    last_percent: u8,
+) -> Option<(ConnectionKind, u8, ChargingState)> {
+    if !ok || info.BatteryType == BATTERY_TYPE_DISCONNECTED || info.BatteryType == BATTERY_TYPE_UNKNOWN {
+        return None;
+    }
+    if info.BatteryType == BATTERY_TYPE_WIRED {
+        return Some((ConnectionKind::Usb, last_percent, ChargingState::Charging));
+    }
+    let pct = match info.BatteryLevel {
+        BATTERY_LEVEL_EMPTY => 5,
+        BATTERY_LEVEL_LOW => 25,
+        BATTERY_LEVEL_MEDIUM => 60,
+        BATTERY_LEVEL_FULL => 100,
+        _ => return None,
+    };
+    Some((ConnectionKind::XboxWirelessAdapter, pct, ChargingState::Discharging))
 }
 
 /// Hochfrequenter XInput-Poller: Fragt verbundene Slots mit 250+ Hz (< 2 µs) ab
@@ -100,31 +129,19 @@ impl XInputManager {
 
             if need_batt {
                 let mut batt_info = XINPUT_BATTERY_INFORMATION::default();
-                let _ = unsafe {
+                let res = unsafe {
                     XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut batt_info)
                 };
 
-                let (connection, battery_percent, charging_state) =
-                    if batt_info.BatteryType == BATTERY_TYPE_WIRED {
-                        (ConnectionKind::Usb, 100u8, ChargingState::Charging)
-                    } else {
-                        let pct = match batt_info.BatteryLevel {
-                            BATTERY_LEVEL_EMPTY => 5,
-                            BATTERY_LEVEL_LOW => 25,
-                            BATTERY_LEVEL_MEDIUM => 60,
-                            BATTERY_LEVEL_FULL => 100,
-                            _ => 60,
-                        };
-                        (
-                            ConnectionKind::XboxWirelessAdapter,
-                            pct,
-                            ChargingState::Discharging,
-                        )
-                    };
-
-                self.slots[slot_idx].connection = connection;
-                self.slots[slot_idx].battery_percent = battery_percent;
-                self.slots[slot_idx].charging_state = charging_state;
+                if let Some((connection, battery_percent, charging_state)) = interpret_battery(
+                    res == ERROR_SUCCESS.0,
+                    &batt_info,
+                    self.slots[slot_idx].battery_percent,
+                ) {
+                    self.slots[slot_idx].connection = connection;
+                    self.slots[slot_idx].battery_percent = battery_percent;
+                    self.slots[slot_idx].charging_state = charging_state;
+                }
                 self.slots[slot_idx].last_battery_check = Some(now);
             }
 
@@ -253,5 +270,34 @@ fn normalize_i16_axis(val: i16) -> f32 {
         (val as f32 / 32767.0).clamp(-1.0, 1.0)
     } else {
         (val as f32 / 32768.0).clamp(-1.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::XboxController::BATTERY_TYPE_NIMH;
+
+    fn info(kind: windows::Win32::UI::Input::XboxController::BATTERY_TYPE, level: windows::Win32::UI::Input::XboxController::BATTERY_LEVEL) -> XINPUT_BATTERY_INFORMATION {
+        XINPUT_BATTERY_INFORMATION { BatteryType: kind, BatteryLevel: level }
+    }
+
+    #[test]
+    fn kabel_behaelt_letzten_wert_und_laedt() {
+        let r = interpret_battery(true, &info(BATTERY_TYPE_WIRED, BATTERY_LEVEL_FULL), 60);
+        assert_eq!(r, Some((ConnectionKind::Usb, 60, ChargingState::Charging)));
+    }
+
+    #[test]
+    fn fehler_oder_getrennt_wird_ignoriert() {
+        assert_eq!(interpret_battery(false, &info(BATTERY_TYPE_NIMH, BATTERY_LEVEL_EMPTY), 60), None);
+        assert_eq!(interpret_battery(true, &info(BATTERY_TYPE_DISCONNECTED, BATTERY_LEVEL_EMPTY), 60), None);
+        assert_eq!(interpret_battery(true, &info(BATTERY_TYPE_UNKNOWN, BATTERY_LEVEL_EMPTY), 60), None);
+    }
+
+    #[test]
+    fn drahtlos_wird_in_stufen_gemeldet() {
+        let r = interpret_battery(true, &info(BATTERY_TYPE_NIMH, BATTERY_LEVEL_MEDIUM), 100);
+        assert_eq!(r, Some((ConnectionKind::XboxWirelessAdapter, 60, ChargingState::Discharging)));
     }
 }
